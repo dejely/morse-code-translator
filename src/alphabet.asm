@@ -10,7 +10,8 @@ decode_written:
     push edi
     mov esi, [esp + 12]
     mov edi, [esp + 16]
-    mov ecx, 1
+    ; ecx is the prefixed Morse index. edx marks a pending word boundary.
+    mov ecx, 1  ; Start with only the length bit, before reading any marks.
     xor edx, edx
 .next:
     lodsb
@@ -28,8 +29,10 @@ decode_written:
     jb .invalid
     cmp al, 13
     ja .invalid
+; Keep the delimiter in ah while loading the decoded character into al.
+; Emit a pending word space only when we have a valid following character.
 .flush:
-    mov ah, al
+    mov ah, al  ; Save the delimiter before using AL for the table result.
     cmp ecx, 1
     je .separator
     mov al, [morse_table + ecx]
@@ -57,13 +60,14 @@ decode_written:
     je .invalid
     test edx, edx
     jnz .invalid
-    mov edx, 1
+    mov edx, 1  ; Defer the word space until another letter is accepted.
     jmp .next
 .dot:
     add ecx, ecx
     jmp .check
 .dash:
-    lea ecx, [ecx * 2 + 1]
+    lea ecx, [ecx * 2 + 1]  ; Append a dash to the index.
+; Prefixed indices 2 through 63 represent one through five marks.
 .check:
     cmp ecx, 64
     jb .next
@@ -75,7 +79,7 @@ decode_written:
     jnz .invalid
     cmp edi, [esp + 16]
     je .invalid
-    mov byte [edi], 0
+    mov byte [edi], 0  ; Terminate the validated ASCII string.
     xor eax, eax
 .return:
     pop edi
@@ -84,10 +88,11 @@ decode_written:
 
 ; Internal shared alphabet, indexed by the encoded dot/dash bit string.
 morse_lookup:
-    movzx eax, byte [morse_table + eax]
+    movzx eax, byte [morse_table + eax]  ; Return the table byte zero-extended as an integer.
     ret
 
 section .rodata
+; Input entries are sorted by index. Fill any unmapped slots with "?".
 %macro morse 2
     times (%1 - ($ - morse_table)) db '?'
     db %2

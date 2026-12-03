@@ -17,6 +17,7 @@ measure_windows:
     mov esi, [ebx + PCM]
     mov edi, [ebx + ENERGY]
     mov eax, [ebx + FRAMES]
+    ; Locals track frames remaining, current window size, channel index and stride.
     mov [ebp - 4], eax
     pxor xmm0, xmm0
     movsd xmm7, [infinity]
@@ -38,18 +39,20 @@ measure_windows:
     add eax, eax
     mov [ebp - 16], eax
 .sample:
-    movsx eax, word [edx]
+    movsx eax, word [edx]  ; Read one signed 16-bit PCM value with its sign extended.
     cvtsi2sd xmm5, eax
     addsd xmm1, xmm5
     mulsd xmm5, xmm5
     addsd xmm2, xmm5
-    add edx, [ebp - 16]
+    add edx, [ebp - 16]  ; Step to the same channel in the next interleaved frame.
     dec ecx
     jnz .sample
+    ; Variance = mean(sample squared) - mean(sample) squared. Keep the louder
+    ; channel so a quiet stereo channel cannot dilute the active one.
     divsd xmm1, xmm4
     mulsd xmm1, xmm1
     divsd xmm2, xmm4
-    subsd xmm2, xmm1
+    subsd xmm2, xmm1  ; Subtract the squared mean from the mean square.
     maxsd xmm3, xmm2
     inc dword [ebp - 12]
     mov eax, [ebp - 12]
@@ -61,7 +64,7 @@ measure_windows:
     mov eax, [ebp - 8]
     cmp eax, [ebx + WINDOW]
     jne .advance
-    minsd xmm7, xmm3
+    minsd xmm7, xmm3  ; Track the quietest full window as the floor estimate.
 .advance:
     add edi, 8
     mov ecx, eax
@@ -80,6 +83,8 @@ measure_tone_windows:
     mov eax, [ebx + WINDOW]
     shl eax, 4
     add eax, [ebx + TONE_WEIGHTS]
+    ; Keep both the full-window end and the current window end on the stack.
+    ; A partial final window contributes energy but cannot set the noise floor.
     mov [esp + 4], eax
     cvtsi2sd xmm5, dword [ebx + WINDOW]
     mulsd xmm5, [tone_energy_floor]
@@ -103,12 +108,12 @@ measure_tone_windows:
 .sample:
     movsx edx, word [esi]
     cvtsi2sd xmm2, edx
-    unpcklpd xmm2, xmm2
+    unpcklpd xmm2, xmm2  ; Duplicate the sample for the cosine and sine lanes.
     movapd xmm3, xmm2
     mulsd xmm3, xmm3
     addsd xmm4, xmm3
     movupd xmm3, [eax]
-    mulpd xmm2, xmm3
+    mulpd xmm2, xmm3  ; Weight both lanes in this sample position.
     addpd xmm1, xmm2
     add esi, 2
     add eax, 16
@@ -116,8 +121,8 @@ measure_tone_windows:
     jb .sample
     mulpd xmm1, xmm1
     movapd xmm2, xmm1
-    unpckhpd xmm2, xmm2
-    addsd xmm1, xmm2
+    unpckhpd xmm2, xmm2  ; Move the squared sine projection into the low lane.
+    addsd xmm1, xmm2  ; Combine squared projections into phase-independent energy.
     ; Suppress windows where target energy is too small relative to
     ; broadband energy. This keeps ambient noise from opening a new run.
     mulsd xmm4, xmm5
@@ -127,7 +132,7 @@ measure_tone_windows:
 .detected:
     sqrtsd xmm1, xmm1
     movsd [edi], xmm1
-    maxsd xmm0, xmm1
+    maxsd xmm0, xmm1  ; Keep the largest measured target amplitude.
     cmp eax, [esp + 4]
     jne .advance
     minsd xmm7, xmm1
@@ -146,7 +151,7 @@ collect_runs:
     sub esp, 24
     mov eax, [ebx + FRAMES]
     mov [ebp - 4], eax
-    mov [ebx + TRAILING], eax
+    mov [ebx + TRAILING], eax  ; Treat the full buffer as quiet until a tone is found.
     movapd xmm1, xmm7
     mulsd xmm1, [noise_ratio]
     ucomisd xmm1, xmm0
@@ -162,6 +167,7 @@ collect_runs:
     cmp [ebx + FRAMES], eax
     ja .empty
     pxor xmm1, xmm1
+; The per-window gate is the greater of 20% of the peak or twice the floor.
 .threshold:
     mulsd xmm0, [threshold]
     maxsd xmm0, xmm1
@@ -177,8 +183,10 @@ collect_runs:
     cmova ecx, [ebp - 4]
     xor eax, eax
     ucomisd xmm0, [esi]
-    setb al
+    setb al  ; Set tone state when the current window exceeds the gate.
     mov edx, eax
+    ; Look ahead only when another window exists. If the previous and next
+    ; raw states agree, use their state to suppress a one-window spike or dip.
     cmp [ebp - 4], ecx
     je .remember
     ucomisd xmm0, [esi + 8]
@@ -192,18 +200,18 @@ collect_runs:
     jnz .active
     test edx, edx
     jz .advance
-    inc dword [ebp - 8]
+    inc dword [ebp - 8]  ; Open the first run only when tone starts.
     mov [ebp - 16], edx
 .active:
     cmp edx, [ebp - 16]
     je .extend
     mov [ebp - 16], edx
     mov edx, [ebp - 12]
-    mov [edi + eax * 4 - 4], edx
+    mov [edi + eax * 4 - 4], edx  ; Store the completed run in its zero-based slot.
     inc dword [ebp - 8]
     mov dword [ebp - 12], 0
 .extend:
-    add [ebp - 12], ecx
+    add [ebp - 12], ecx  ; Accumulate the actual frame count, including a partial window.
 .advance:
     add esi, 8
     sub [ebp - 4], ecx
@@ -218,9 +226,10 @@ collect_runs:
     mov dword [ebx + TRAILING], 0
     leave
     ret
+; Trailing quiet ends live capture but is excluded from timing estimation.
 .trim_gap:
     mov [ebx + TRAILING], edx
-    dec eax
+    dec eax  ; Drop the final quiet run from the timing input.
     leave
     ret
 .empty:

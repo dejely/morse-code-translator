@@ -11,6 +11,7 @@
 
 extern int next_morse_run(const char **cursor, int *after_tone);
 
+/* Read little-endian RIFF fields bytewise so alignment is irrelevant. */
 static unsigned le16(const unsigned char *p)
 {
     return (unsigned)p[0] | (unsigned)p[1] << 8;
@@ -21,14 +22,17 @@ static uint32_t le32(const unsigned char *p)
     return le16(p) | (uint32_t)le16(p + 2) << 16;
 }
 
+/* Parse chunk headers inside the declared RIFF boundary. Unknown chunks are
+   skipped. PCM storage, if allocated, is owned by the decoder context. */
 static const char *read_wav(FILE *file, struct decoder *d)
 {
+    /* Canonical 44-byte RIFF header with a PCM fmt chunk and one data chunk. */
     unsigned char header[16];
     if (fread(header, 1, 12, file) != 12 ||
         memcmp(header, "RIFF", 4) || memcmp(header + 8, "WAVE", 4))
         return "expected a RIFF/WAVE file";
 
-    uint32_t riff_size = le32(header + 4);
+    uint32_t riff_size = le32(header + 4);  /* RIFF stores a size that excludes its first eight bytes. */
     if (fseeko(file, 0, SEEK_END) != 0)
         return "cannot seek in WAV file";
     off_t file_size = ftello(file);
@@ -45,7 +49,8 @@ static const char *read_wav(FILE *file, struct decoder *d)
             fread(header, 1, 8, file) != 8)
             return "truncated WAV chunk header";
         uint32_t size = le32(header + 4);
-        uint64_t payload = offset + 8;
+        uint64_t payload = offset + 8;  /* Skip the chunk ID and payload-size fields. */
+        /* RIFF pads odd-sized payloads to an even offset. */
         offset = payload + size + (size & 1);
         if (offset > end)
             return "truncated WAV chunk";
@@ -53,7 +58,7 @@ static const char *read_wav(FILE *file, struct decoder *d)
         if (!have_format && !memcmp(header, "fmt ", 4)) {
             if (size < 16 || fread(header, 1, 16, file) != 16)
                 return "invalid WAV format chunk";
-            d->channels = le16(header + 2);
+            d->channels = le16(header + 2);  /* Read channel count from the PCM format payload. */
             d->rate = le32(header + 4);
             if (le16(header) != 1 || le16(header + 14) != 16 ||
                 (d->channels != 1 && d->channels != 2))
@@ -64,7 +69,7 @@ static const char *read_wav(FILE *file, struct decoder *d)
                 return "invalid WAV sample rate or frame layout";
             have_format = 1;
         } else if (!data_offset && !memcmp(header, "data", 4)) {
-            data_offset = (off_t)payload;
+            data_offset = (off_t)payload;  /* Remember the data location for reading after validation. */
             data_size = size;
         }
     }
@@ -83,10 +88,12 @@ static const char *read_wav(FILE *file, struct decoder *d)
     if (fseeko(file, data_offset, SEEK_SET) ||
         fread(pcm, 1, data_size, file) != data_size)
         return "cannot read WAV samples";
+    /* A frame includes one 16-bit sample for each channel. */
     d->frames = data_size / (d->channels * 2);
     return NULL;
 }
 
+/* Drive the file input path with no trailing-pause requirement. */
 const char *decode_file(const char *path, size_t speed)
 {
     struct decoder d = {.wpm = speed};
@@ -110,6 +117,7 @@ const char *decode_file(const char *path, size_t speed)
     return error;
 }
 
+/* Write the low bytes of an integer in little-endian order. */
 static void put_le(unsigned char *dest, uint32_t value, size_t bytes)
 {
     for (size_t i = 0; i < bytes; ++i) {
@@ -122,7 +130,8 @@ int write_wav(const char *path, const char *morse, size_t speed)
 {
     const char *cursor = morse;
     int after_tone = 0;
-    uint32_t dot_frames = (AUDIO_RATE * 6 / 5 + speed / 2) / speed;
+    uint32_t dot_frames = (AUDIO_RATE * 6 / 5 + speed / 2) / speed;  /* Round 1.2 seconds per WPM to the nearest frame. */
+    /* Scan timing runs first because RIFF stores the final data size up front. */
     uint64_t bytes = 0;
     int run;
     while ((run = next_morse_run(&cursor, &after_tone)) != 0) {
@@ -138,7 +147,7 @@ int write_wav(const char *path, const char *morse, size_t speed)
     put_le(header + 28, AUDIO_RATE * 2, 4);
     put_le(header + 32, 2, 2);
     put_le(header + 34, 16, 2);
-    put_le(header + 40, (uint32_t)bytes, 4);
+    put_le(header + 40, (uint32_t)bytes, 4);  /* Write the data payload size, excluding the chunk header. */
 
     FILE *file = fopen(path, "wb");
     if (!file)
@@ -146,6 +155,8 @@ int write_wav(const char *path, const char *morse, size_t speed)
     int ok = fwrite(header, 1, sizeof(header), file) == sizeof(header);
     cursor = morse;
     after_tone = 0;
+    /* Scan the same runs again. Positive runs emit a sine wave, while
+       negative runs emit zero-valued PCM frames for the same duration. */
     while (ok && (run = next_morse_run(&cursor, &after_tone)) != 0) {
         unsigned frames = (unsigned)abs(run) * dot_frames;
         for (unsigned i = 0; i < frames && ok; ++i) {
@@ -156,5 +167,5 @@ int write_wav(const char *path, const char *morse, size_t speed)
             ok = fwrite(packed, 1, sizeof(packed), file) == sizeof(packed);
         }
     }
-    return fclose(file) == 0 && ok;
+    return fclose(file) == 0 && ok;  /* Catch write failures reported during the final flush. */
 }

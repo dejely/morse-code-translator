@@ -14,6 +14,7 @@ MESSAGE = "THE QUICK BROWN FOX JUMPS OVER THE LAZY DOG 0123456789"
 SOS = "... --- ... / .---- ..--- ...--"
 
 
+# Validate exit status and the relevant stream so errors cannot look like valid translations.
 def command(*args, expected=None, error=None, stdin=None, env=None):
     run = subprocess.run(
         [PROGRAM, *args], text=True, input=stdin, capture_output=True,
@@ -26,6 +27,8 @@ def command(*args, expected=None, error=None, stdin=None, env=None):
     return run.stdout.strip()
 
 
+# Keep generated WAVs and the simulated capture helper outside the checkout.
+# The microphone cases substitute a PCM pipe for arecord and use the same C/NASM path.
 with tempfile.TemporaryDirectory() as directory:
     work = Path(directory)
     command(ROOT / "sample.wav", expected="SOS 123")

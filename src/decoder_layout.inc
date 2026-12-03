@@ -1,4 +1,6 @@
 ; struct decoder, i386 cdecl layout.
+; Keep these byte offsets synchronized with struct decoder in src/audio.h.
+; On this i386 build each pointer and size_t field occupies four bytes.
 %define PCM 0
 %define FRAMES 4
 %define RATE 8

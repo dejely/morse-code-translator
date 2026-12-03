@@ -10,8 +10,9 @@ encode_morse:
     push ebx
     push esi
     push edi
-    mov esi, [esp + 16]
-    mov edi, [esp + 20]
+    mov esi, [esp + 16]  ; Read the input argument after three register saves.
+    mov edi, [esp + 20]  ; Load the caller-owned output buffer.
+    ; Separator state: 0 before any symbol, 1 after a symbol, 2 after whitespace.
     xor edx, edx
 .next:
     lodsb
@@ -28,10 +29,11 @@ encode_morse:
     jb .uppercase
     cmp al, 'z'
     ja .uppercase
-    sub al, 'a' - 'A'
+    sub al, 'a' - 'A'  ; Normalize ASCII lowercase before searching the table.
 .uppercase:
     mov bl, al
-    mov ecx, 2
+    mov ecx, 2  ; Start at the first valid index, a single dot.
+; Reverse the shared lookup by searching the supported one-to-five-mark codes.
 .lookup:
     mov eax, ecx
     call morse_lookup
@@ -50,11 +52,12 @@ encode_morse:
     stosb
     mov al, ' '
     stosb
+; Find the leading 1 with bsr, then print every bit below it from left to right.
 .symbol:
-    bsr ebx, ecx
+    bsr ebx, ecx  ; Find the leading length bit so it is skipped during emission.
 .bits:
     dec ebx
-    bt ecx, ebx
+    bt ecx, ebx  ; Copy the next mark bit into the carry flag.
     mov al, '.'
     jnc .emit
     mov al, '-'
@@ -74,8 +77,9 @@ encode_morse:
 .space:
     test edx, edx
     jz .next
-    mov edx, 2
+    mov edx, 2  ; Remember that the next symbol needs a word separator.
     jmp .next
+; Empty or all-whitespace input is invalid. Otherwise write the final NUL.
 .finish:
     test edx, edx
     jz .invalid
@@ -101,12 +105,13 @@ next_morse_run:
     mov eax, [esp + 8]
     cmp dword [eax], 0
     je .tone
+    ; Return the one-unit gap without consuming the mark. The next call emits it.
     mov dword [eax], 0
     mov eax, -1
     ret
 .tone:
     mov dword [eax], 1
-    inc dword [edx]
+    inc dword [edx]  ; Consume this mark so the next call can emit a gap or delimiter.
     mov eax, 1
     cmp byte [ecx], '.'
     je .done
@@ -121,7 +126,7 @@ next_morse_run:
     cmp byte [ecx], '/'
     jne .save
     add ecx, 2
-    mov eax, -7
+    mov eax, -7  ; Skip the literal slash and separate the words by seven units.
 .save:
     mov [edx], ecx
     ret

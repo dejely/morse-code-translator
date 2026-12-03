@@ -1,3 +1,5 @@
+; Each row supplies a binary-tree index and an ASCII code to the morse macro.
+; The inline comments show the corresponding character and written code.
     morse  2,  69 ; E .
     morse  3,  84 ; T -
     morse  4,  73 ; I ..

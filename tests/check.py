@@ -1,5 +1,6 @@
 """Exercise the 32-bit executable with deterministic text and audio fixtures."""
 import array
+import math
 import os
 from pathlib import Path
 import random
@@ -81,5 +82,25 @@ with tempfile.TemporaryDirectory() as directory:
     stub.chmod(0o755)
     env = dict(os.environ, PATH=f"{work}:{os.environ['PATH']}", MORSE_TEST_PCM=str(capture))
     command("listen", expected="SOS 123\nSOS 123", env=env)
+
+    # A weak signal under louder, continuous low-frequency room noise.
+    noisy_live = array.array("h")
+    for frame, sample in enumerate(array.array("h", live_pcm)):
+        hum = 5500 * math.sin(math.tau * 120 * frame / 8000)
+        noisy_live.append(round(sample * 0.16 + hum + rng.randint(-400, 400)))
+    capture.write_bytes(noisy_live.tobytes())
+    command("listen", expected="SOS 123\nSOS 123", env=env)
+
+    # Verify an alternate pitch against the same capture interface.
+    alternate = array.array("h", [0] * 8000)
+    for units in (1, -1, 1, -1, 1):  # S at 20 WPM
+        alternate.extend(
+            round(4000 * math.sin(math.tau * 880 * frame / 8000)) if units > 0 else 0
+            for frame in range(480)
+        )
+    alternate.extend([0] * 24000)
+    capture.write_bytes(alternate.tobytes())
+    command("listen", "--tone-hz", "880", expected="S", env=env)
+    command("listen", "--tone-hz", "250", error="300 to 2000", env=env)
 
 print("Morse CLI checks passed")
